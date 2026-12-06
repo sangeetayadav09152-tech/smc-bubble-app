@@ -80,7 +80,7 @@ fun SmcAppScreen() {
     var selectedSymbol by remember { mutableStateOf(symbols.first()) }
     var selectedTf by remember { mutableStateOf(TimeframeRule.H4) }
     var isBullish by remember { mutableStateOf(true) }
-    var chartSeed by remember { mutableIntStateOf(1) }
+    var chartSeed by remember { mutableStateOf(1) }
 
     var highText by remember { mutableStateOf("2680.0") }
     var lowText by remember { mutableStateOf("2620.0") }
@@ -138,7 +138,7 @@ fun SmcAppScreen() {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TimeframeRule.entries.forEach { tf ->
+            TimeframeRule.values().forEach { tf ->
                 FilterChip(
                     selected = selectedTf == tf,
                     onClick = { selectedTf = tf },
@@ -163,7 +163,6 @@ fun SmcAppScreen() {
             ) { Text("▼ SELL") }
         }
 
-        // नेटिव चार्ट कैनवास (कैंडल्स + OTE ज़ोन + SL/TP लाइन + BUY/SELL एरो)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -183,7 +182,6 @@ fun SmcAppScreen() {
                     return size.height - (ratio * size.height)
                 }
 
-                // OTE ज़ोन (0.618 - 0.786)
                 val yOteTop = yFor(plan.oteMax)
                 val yOteBot = yFor(plan.oteMin)
                 drawRect(
@@ -192,7 +190,6 @@ fun SmcAppScreen() {
                     size = Size(size.width, max(6f, abs(yOteBot - yOteTop)))
                 )
 
-                // SL लाइन (लाल)
                 val ySl = yFor(plan.stopLossWithBuffer)
                 drawLine(
                     color = Color(0xFFF85149),
@@ -201,7 +198,6 @@ fun SmcAppScreen() {
                     strokeWidth = 2.5f
                 )
 
-                // TP लाइन (हरा)
                 val yTp = yFor(plan.targetTpMin1to3)
                 drawLine(
                     color = Color(0xFF3FB950),
@@ -210,7 +206,6 @@ fun SmcAppScreen() {
                     strokeWidth = 2.5f
                 )
 
-                // कैंडल्स (Blue = Bullish, Dark = Bearish)
                 val count = max(1, candles.size)
                 val stepW = size.width / count
                 val bodyW = max(5f, stepW * 0.58f)
@@ -237,7 +232,6 @@ fun SmcAppScreen() {
                     )
                 }
 
-                // BUY या SELL एरो मार्कर
                 val arrowX = (count - 3).coerceAtLeast(1) * stepW + stepW / 2f
                 val arrowY = yFor(plan.entryPrice)
                 val arrowPath = Path().apply {
@@ -299,7 +293,7 @@ fun SmcAppScreen() {
                     color = if (isBullish) Color(0xFF4ADE80) else Color(0xFFF87171)
                 )
                 Text(plan.direction.title, fontSize = 13.sp, color = Color.LightGray)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
                 Text("Equilibrium (0.5): ${fmt(plan.equilibrium)}")
                 Text("OTE Zone (0.618–0.786): ${fmt(plan.oteMin)} – ${fmt(plan.oteMax)}")
                 Text("Entry Level: ${fmt(plan.entryPrice)}", fontWeight = FontWeight.SemiBold)
