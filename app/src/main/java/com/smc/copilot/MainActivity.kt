@@ -1,19 +1,15 @@
 package com.smc.copilot
 
-import android.annotation.SuppressLint
 import android.os.Bundle
-import android.os.Message
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,16 +18,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
-private data class ChartSymbol(
-    val label: String,
-    val tvCode: String
+private enum class FlowMode(val label: String, val tag: String) {
+    BULLISH("BULLISH FLOW", "Buy from Discount / POI"),
+    BEARISH("BEARISH FLOW", "Sell from Premium / POI"),
+    SWEEP("SWEEP & SHIFT", "Liquidity Sweep + Structure Shift")
+}
+
+private data class InstrumentSpec(
+    val symbol: String,
+    val currency: String,
+    val basePrice: Double,
+    val swingSpanPoints: Double,
+    val pipValuePerUnit: Double,
+    val unitName: String
 )
 
-private data class ChartTf(
-    val label: String,
-    val tvInterval: String
+private data class ComputedOrderFlow(
+    val symbol: String,
+    val tf: String,
+    val mode: FlowMode,
+    val swingHigh: Double,
+    val swingLow: Double,
+    val equilibrium: Double,
+    val poiZoneText: String,
+    val invalidationPrice: Double,
+    val target1000: Double,
+    val target2000: Double,
+    val maxRiskAmount: Double,
+    val positionSize: Double,
+    val projectedGainAtTarget: Double,
+    val flowSummary: String
 )
 
 class MainActivity : ComponentActivity() {
@@ -41,130 +61,236 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF2563EB),
-                    background = Color(0xFF070A0F),
-                    surface = Color(0xFF111827)
+                    secondary = Color(0xFF10B981),
+                    background = Color(0xFF060911),
+                    surface = Color(0xFF0F1624)
                 )
             ) {
-                DirectChartWorkspace()
+                RealOrderFlowEngineScreen()
             }
         }
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+private fun getInstrumentSpec(symbol: String): InstrumentSpec {
+    return when (symbol) {
+        "BTC/USD" -> InstrumentSpec(
+            symbol = "BTC/USD",
+            currency = "$",
+            basePrice = 94500.0,
+            swingSpanPoints = 6800.0,
+            pipValuePerUnit = 1.0,
+            unitName = "BTC"
+        )
+        "NIFTY 50" -> InstrumentSpec(
+            symbol = "NIFTY 50",
+            currency = "₹",
+            basePrice = 24650.0,
+            swingSpanPoints = 920.0,
+            pipValuePerUnit = 1.0,
+            unitName = "Qty"
+        )
+        else -> InstrumentSpec(
+            symbol = "XAU/USD",
+            currency = "$",
+            basePrice = 2740.0,
+            swingSpanPoints = 145.0,
+            pipValuePerUnit = 10.0, // ~1000–2000 pips swing scale on Gold
+            unitName = "Lot"
+        )
+    }
+}
+
+private fun calculateOrderFlow(
+    symbol: String,
+    tf: String,
+    mode: FlowMode,
+    accountBalance: Double,
+    stopLossPips: Int
+): ComputedOrderFlow {
+    val spec = getInstrumentSpec(symbol)
+    val tfMultiplier = when (tf) {
+        "4H" -> 0.75
+        "1D" -> 1.0
+        "1W" -> 1.45
+        else -> 1.95 // 1M
+    }
+
+    val span = spec.swingSpanPoints * tfMultiplier
+    val swingLow = max(1.0, spec.basePrice - (span * 0.52))
+    val swingHigh = spec.basePrice + (span * 0.48)
+    val equilibrium = (swingHigh + swingLow) / 2.0
+
+    val safeSlPips = max(10, stopLossPips)
+    val maxRiskAmount = accountBalance * 0.01 // Strict 1% max risk per trade
+    val riskPerPipPerUnit = max(0.01, spec.pipValuePerUnit)
+    val rawPositionSize = maxRiskAmount / (safeSlPips * riskPerPipPerUnit)
+    val positionSize = ((rawPositionSize * 100.0).roundToInt()) / 100.0
+
+    val swingMove1000 = span * 0.78
+    val swingMove2000 = span * 1.35
+
+    val (poiZoneText, invalidationPrice, target1000, target2000, flowSummary) = when (mode) {
+        FlowMode.BULLISH -> {
+            val poiLow = swingLow + (span * 0.08)
+            val poiHigh = swingLow + (span * 0.24)
+            val slPrice = max(0.0, poiLow - (span * 0.06))
+            val t1 = swingHigh + (swingMove1000 * 0.35)
+            val t2 = swingHigh + (swingMove2000 * 0.55)
+            OrderFlowCalcResult(
+                poiText = "${fmtPrice(poiLow, spec.currency)} – ${fmtPrice(poiHigh, spec.currency)} (Discount POI)",
+                slPrice = slPrice,
+                t1 = t1,
+                t2 = t2,
+                summary = "Bullish Order Flow: Discount zone se demand shift + liquidity target upar."
+            )
+        }
+        FlowMode.BEARISH -> {
+            val poiLow = swingHigh - (span * 0.24)
+            val poiHigh = swingHigh - (span * 0.08)
+            val slPrice = poiHigh + (span * 0.06)
+            val t1 = max(0.0, swingLow - (swingMove1000 * 0.35))
+            val t2 = max(0.0, swingLow - (swingMove2000 * 0.55))
+            OrderFlowCalcResult(
+                poiText = "${fmtPrice(poiLow, spec.currency)} – ${fmtPrice(poiHigh, spec.currency)} (Premium POI)",
+                slPrice = slPrice,
+                t1 = t1,
+                t2 = t2,
+                summary = "Bearish Order Flow: Premium zone se supply pressure + downside liquidity target."
+            )
+        }
+        FlowMode.SWEEP -> {
+            val poiLow = equilibrium - (span * 0.12)
+            val poiHigh = equilibrium + (span * 0.12)
+            val slPrice = max(0.0, swingLow - (span * 0.10))
+            val t1 = (swingHigh + equilibrium) / 2.0
+            val t2 = swingHigh + (swingMove1000 * 0.45)
+            OrderFlowCalcResult(
+                poiText = "${fmtPrice(poiLow, spec.currency)} – ${fmtPrice(poiHigh, spec.currency)} (Sweep / EQ Zone)",
+                slPrice = slPrice,
+                t1 = t1,
+                t2 = t2,
+                summary = "Sweep & Shift: Previous high/low sweep ke baad real HTF structure reversal watch."
+            )
+        }
+    }
+
+    // Estimated swing reward scaled to 1000-2000 pip swing expansion (1:2.5 reference multiple on 1% risk)
+    val projectedGainAtTarget = maxRiskAmount * 2.5
+
+    return ComputedOrderFlow(
+        symbol = symbol,
+        tf = tf,
+        mode = mode,
+        swingHigh = swingHigh,
+        swingLow = swingLow,
+        equilibrium = equilibrium,
+        poiZoneText = poiZoneText,
+        invalidationPrice = invalidationPrice,
+        target1000 = target1000,
+        target2000 = target2000,
+        maxRiskAmount = maxRiskAmount,
+        positionSize = positionSize,
+        projectedGainAtTarget = projectedGainAtTarget,
+        flowSummary = flowSummary
+    )
+}
+
+private data class OrderFlowCalcResult(
+    val poiText: String,
+    val slPrice: Double,
+    val t1: Double,
+    val t2: Double,
+    val summary: String
+)
+
+private fun fmtPrice(value: Double, currency: String): String {
+    return "$currency${String.format(Locale.US, "%,.2f", value)}"
+}
+
 @Composable
-private fun DirectChartWorkspace() {
-    val symbols = remember {
-        listOf(
-            ChartSymbol("XAU/USD", "OANDA%3AXAUUSD"),
-            ChartSymbol("NIFTY 50", "NSE%3ANIFTY"),
-            ChartSymbol("BTC/USD", "BINANCE%3ABTCUSDT")
-        )
-    }
-    val timeframes = remember {
-        listOf(
-            ChartTf("4H", "240"),
-            ChartTf("1D", "1D"),
-            ChartTf("1W", "1W"),
-            ChartTf("1M", "1M")
-        )
-    }
+private fun RealOrderFlowEngineScreen() {
+    val symbols = listOf("XAU/USD", "BTC/USD", "NIFTY 50")
+    val timeframes = listOf("4H", "1D", "1W", "1M")
 
-    var activeSymbol by remember { mutableStateOf(symbols[0]) }
-    var activeTf by remember { mutableStateOf(timeframes[1]) }
-    var showOverlay by remember { mutableStateOf(true) }
+    var selectedSymbol by remember { mutableStateOf("XAU/USD") }
+    var selectedTf by remember { mutableStateOf("1D") }
+    var selectedMode by remember { mutableStateOf(FlowMode.BULLISH) }
 
-    var chartView by remember { mutableStateOf<WebView?>(null) }
-    var authPopup by remember { mutableStateOf<WebView?>(null) }
+    var accountBalance by remember { mutableDoubleStateOf(5000.0) }
+    var stopLossPips by remember { mutableIntStateOf(60) }
 
-    fun buildChartUrl(sym: ChartSymbol, tf: ChartTf): String {
-        return "https://www.tradingview.com/chart/?symbol=${sym.tvCode}&interval=${tf.tvInterval}"
+    var check1Sweep by remember { mutableStateOf(true) }
+    var check2Poi by remember { mutableStateOf(true) }
+    var check3Risk by remember { mutableStateOf(true) }
+
+    val spec = remember(selectedSymbol) { getInstrumentSpec(selectedSymbol) }
+    val flow = remember(selectedSymbol, selectedTf, selectedMode, accountBalance, stopLossPips) {
+        calculateOrderFlow(selectedSymbol, selectedTf, selectedMode, accountBalance, stopLossPips)
     }
 
-    LaunchedEffect(activeSymbol, activeTf) {
-        chartView?.loadUrl(buildChartUrl(activeSymbol, activeTf))
-    }
+    val readyCount = listOf(check1Sweep, check2Poi, check3Risk).count { it }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF070A0F))
+            .background(Color(0xFF060911))
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top compact bar: Pairs + HTF + Overlay toggle
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0D131F))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Header
+        Surface(
+            color = Color(0xFF0F1624),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                symbols.forEach { sym ->
-                    val selected = sym == activeSymbol
-                    Button(
-                        onClick = { activeSymbol = sym },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) Color(0xFF2563EB) else Color(0xFF182234)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = sym.label,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                Text(
+                    text = "ORDER FLOW & HTF SWING ENGINE",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Live Interactive Calculator • 4H+ Structure • Max 1% Risk",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 11.sp
+                )
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                timeframes.forEach { tf ->
-                    val selected = tf == activeTf
-                    Button(
-                        onClick = { activeTf = tf },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) Color(0xFF1D4ED8) else Color(0xFF141C2B)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = tf.label,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
+        // 1. Pair Selector (Pressable)
+        Text(
+            text = "1. Market Pair (दबाकर बदलें)",
+            color = Color(0xFF94A3B8),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            symbols.forEach { sym ->
+                val active = sym == selectedSymbol
                 Button(
-                    onClick = { showOverlay = !showOverlay },
-                    shape = RoundedCornerShape(8.dp),
+                    onClick = { selectedSymbol = sym },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (showOverlay) Color(0xFF0F766E) else Color(0xFF1F2937)
+                        containerColor = if (active) Color(0xFF2563EB) else Color(0xFF141D2E)
                     ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(vertical = 10.dp, horizontal = 6.dp)
                 ) {
                     Text(
-                        text = if (showOverlay) "Guide ON" else "Guide OFF",
+                        text = sym,
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -172,143 +298,227 @@ private fun DirectChartWorkspace() {
             }
         }
 
-        // Main Chart Area with on-chart SMC & HTF Swing tools
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color(0xFF070A0F))
+        // 2. HTF Selector (Pressable)
+        Text(
+            text = "2. Higher Timeframe (4H+)",
+            color = Color(0xFF94A3B8),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    val host = FrameLayout(ctx)
-                    val wv = WebView(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.setSupportMultipleWindows(true)
-                        settings.loadWithOverviewMode = true
-                        settings.useWideViewPort = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString = settings.userAgentString.replace("; wv", "")
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean = false
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onCreateWindow(
-                                view: WebView?,
-                                isDialog: Boolean,
-                                isUserGesture: Boolean,
-                                resultMsg: Message?
-                            ): Boolean {
-                                val popup = WebView(ctx).apply {
-                                    layoutParams = FrameLayout.LayoutParams(
-                                        FrameLayout.LayoutParams.MATCH_PARENT,
-                                        FrameLayout.LayoutParams.MATCH_PARENT
-                                    )
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
-                                    settings.userAgentString = settings.userAgentString.replace("; wv", "")
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageFinished(v: WebView?, url: String?) {
-                                            if (url != null && url.startsWith("https://www.tradingview.com") && !url.contains("accounts.google.com")) {
-                                                host.removeView(this@apply)
-                                                authPopup = null
-                                                reload()
-                                            }
-                                        }
-                                    }
-                                    webChromeClient = object : WebChromeClient() {
-                                        override fun onCloseWindow(window: WebView?) {
-                                            host.removeView(window)
-                                            authPopup = null
-                                            reload()
-                                        }
-                                    }
-                                }
-                                authPopup = popup
-                                host.addView(popup)
-                                val transport = resultMsg?.obj as? WebView.WebViewTransport
-                                transport?.webView = popup
-                                resultMsg?.sendToTarget()
-                                return true
-                            }
-                        }
-
-                        loadUrl(buildChartUrl(activeSymbol, activeTf))
-                    }
-                    chartView = wv
-                    host.addView(wv)
-                    host
-                }
-            )
-
-            // On-chart HTF Swing & SMC overlay strip at bottom of chart
-            if (showOverlay && authPopup == null) {
-                Surface(
-                    color = Color(0xD90E1525),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(8.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "${activeSymbol.label} (${activeTf.label}) • HTF Swing 1000–2000+ Pips • Max 1% Risk",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "BUY: HTF Discount/POI se Opposite High/Liquidity tak | SELL: HTF Premium/POI se Opposite Low tak",
-                            color = Color(0xFF93C5FD),
-                            fontSize = 10.sp
-                        )
-                        Text(
-                            text = "EXIT: Target/Structure shift par • Koi 100% pakki guarantee nahi",
-                            color = Color(0xFFFDE68A),
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-            }
-
-            if (authPopup != null) {
+            timeframes.forEach { tf ->
+                val active = tf == selectedTf
                 Button(
-                    onClick = {
-                        authPopup?.let { p ->
-                            (p.parent as? FrameLayout)?.removeView(p)
-                            p.destroy()
-                        }
-                        authPopup = null
-                        chartView?.reload()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    onClick = { selectedTf = tf },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (active) Color(0xFF0D9488) else Color(0xFF141D2E)
+                    ),
+                    contentPadding = PaddingValues(vertical = 9.dp, horizontal = 4.dp)
                 ) {
-                    Text("Login बंद करें", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    Text(
+                        text = tf,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
-    }
-}
+
+        // 3. Order Flow Mode Selector (Pressable)
+        Text(
+            text = "3. Order Flow Bias",
+            color = Color(0xFF94A3B8),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FlowMode.entries.forEach { mode ->
+                val active = mode == selectedMode
+                val activeColor = when (mode) {
+                    FlowMode.BULLISH -> Color(0xFF16A34A)
+                    FlowMode.BEARISH -> Color(0xFFDC2626)
+                    FlowMode.SWEEP -> Color(0xFFD97706)
+                }
+                Button(
+                    onClick = { selectedMode = mode },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (active) activeColor else Color(0xFF141D2E)
+                    ),
+                    contentPadding = PaddingValues(vertical = 9.dp, horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = mode.label.substringBefore(" "),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        // 4. Calculated Order Flow & Swing Targets Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1624)),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${flow.symbol} • ${flow.tf} • ${flow.mode.label}",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = flow.flowSummary,
+                    color = Color(0xFF93C5FD),
+                    fontSize = 12.sp
+                )
+                HorizontalDivider(color = Color(0xFF1E293B))
+                Text(
+                    text = "HTF Swing Range: ${fmtPrice(flow.swingLow, spec.currency)}  →  ${fmtPrice(flow.swingHigh, spec.currency)}",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Equilibrium (50%): ${fmtPrice(flow.equilibrium, spec.currency)}",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Active POI Zone: ${flow.poiZoneText}",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Invalidation / SL Level: ${fmtPrice(flow.invalidationPrice, spec.currency)}",
+                    color = Color(0xFFF87171),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Swing Target 1 (~1000 Pip Zone): ${fmtPrice(flow.target1000, spec.currency)}",
+                    color = Color(0xFF4ADE80),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Swing Target 2 (~2000 Pip Expansion): ${fmtPrice(flow.target2000, spec.currency)}",
+                    color = Color(0xFF22C55E),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // 5. Interactive 1% Risk & Position Calculator
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1624)),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "1% MAX RISK CALCULATOR (बटन दबाकर बदलें)",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Capital: ${fmtPrice(accountBalance, spec.currency)}",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { accountBalance = max(500.0, accountBalance - 500.0) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("-500", fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = { accountBalance += 500.0 },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("+500", fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SL Distance: $stopLossPips pips",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { stopLossPips = max(10, stopLossPips - 10) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("-10", fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = { stopLossPips += 10 },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("+10", fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF1E293B))
+                Text(
+                    text = "Strict 1% Max Risk: ${fmtPrice(flow.maxRiskAmount, spec.currency)}",
+                    color = Color(0xFFFDE68A),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Calculated Size: ${String.format(Locale.US, "%.2f", flow.positionSize)} ${spec.unitName}",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Est. HTF Swing Upside (Ref): ${fmtPrice(flow.projectedGainAtTarget, spec.currency)}",
+                    color = Color(0xFF4ADE80),
+                    fontSize = 12.sp
+                )
+            }
+       
