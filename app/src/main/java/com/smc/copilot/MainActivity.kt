@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
     val pairs = remember {
