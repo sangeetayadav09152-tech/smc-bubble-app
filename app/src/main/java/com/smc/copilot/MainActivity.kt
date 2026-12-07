@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
                     surface = Color(0xFF111827)
                 )
             ) {
-                SmcChartTargetScreen(
+                SmcSimpleChartScreen(
                     onOpenBubble = {
                         startService(Intent(this, BubbleService::class.java))
                     }
@@ -59,9 +59,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
+private fun SmcSimpleChartScreen(onOpenBubble: () -> Unit) {
     val pairs = remember {
         listOf(
             MarketPair("XAU/USD", "OANDA%3AXAUUSD"),
@@ -134,11 +133,16 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             pairs.forEach { p ->
-                FilterChip(
-                    selected = p == selectedPair,
+                Button(
                     onClick = { selectedPair = p },
-                    label = { Text(p.label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                )
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (p == selectedPair) Color(0xFF2563EB) else Color(0xFF1F2937)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    Text(p.label, color = Color.White, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
             }
         }
 
@@ -147,19 +151,23 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             tfs.forEach { tf ->
-                FilterChip(
-                    selected = tf == selectedTf,
+                Button(
                     onClick = { selectedTf = tf },
                     modifier = Modifier.weight(1f),
-                    label = { Text(tf.label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                )
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (tf == selectedTf) Color(0xFF2563EB) else Color(0xFF1F2937)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    Text(tf.label, color = Color.White, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
             }
         }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(430.dp)
+                .height(440.dp)
                 .background(Color(0xFF111827), RoundedCornerShape(14.dp))
         ) {
             AndroidView(
