@@ -22,10 +22,10 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private enum class FlowMode(val label: String, val tag: String) {
-    BULLISH("BULLISH FLOW", "Buy from Discount / POI"),
-    BEARISH("BEARISH FLOW", "Sell from Premium / POI"),
-    SWEEP("SWEEP & SHIFT", "Liquidity Sweep + Structure Shift")
+private enum class FlowMode(val label: String) {
+    BULLISH("BULLISH FLOW"),
+    BEARISH("BEARISH FLOW"),
+    SWEEP("SWEEP & SHIFT")
 }
 
 private data class InstrumentSpec(
@@ -35,6 +35,14 @@ private data class InstrumentSpec(
     val swingSpanPoints: Double,
     val pipValuePerUnit: Double,
     val unitName: String
+)
+
+private data class OrderFlowCalcResult(
+    val poiText: String,
+    val slPrice: Double,
+    val t1: Double,
+    val t2: Double,
+    val summary: String
 )
 
 private data class ComputedOrderFlow(
@@ -95,7 +103,7 @@ private fun getInstrumentSpec(symbol: String): InstrumentSpec {
             currency = "$",
             basePrice = 2740.0,
             swingSpanPoints = 145.0,
-            pipValuePerUnit = 10.0, // ~1000–2000 pips swing scale on Gold
+            pipValuePerUnit = 10.0,
             unitName = "Lot"
         )
     }
@@ -113,7 +121,7 @@ private fun calculateOrderFlow(
         "4H" -> 0.75
         "1D" -> 1.0
         "1W" -> 1.45
-        else -> 1.95 // 1M
+        else -> 1.95
     }
 
     val span = spec.swingSpanPoints * tfMultiplier
@@ -122,7 +130,7 @@ private fun calculateOrderFlow(
     val equilibrium = (swingHigh + swingLow) / 2.0
 
     val safeSlPips = max(10, stopLossPips)
-    val maxRiskAmount = accountBalance * 0.01 // Strict 1% max risk per trade
+    val maxRiskAmount = accountBalance * 0.01
     val riskPerPipPerUnit = max(0.01, spec.pipValuePerUnit)
     val rawPositionSize = maxRiskAmount / (safeSlPips * riskPerPipPerUnit)
     val positionSize = ((rawPositionSize * 100.0).roundToInt()) / 100.0
@@ -130,7 +138,7 @@ private fun calculateOrderFlow(
     val swingMove1000 = span * 0.78
     val swingMove2000 = span * 1.35
 
-    val (poiZoneText, invalidationPrice, target1000, target2000, flowSummary) = when (mode) {
+    val calc = when (mode) {
         FlowMode.BULLISH -> {
             val poiLow = swingLow + (span * 0.08)
             val poiHigh = swingLow + (span * 0.24)
@@ -170,12 +178,11 @@ private fun calculateOrderFlow(
                 slPrice = slPrice,
                 t1 = t1,
                 t2 = t2,
-                summary = "Sweep & Shift: Previous high/low sweep ke baad real HTF structure reversal watch."
+                summary = "Sweep & Shift: High/low sweep ke baad real HTF structure reversal watch."
             )
         }
     }
 
-    // Estimated swing reward scaled to 1000-2000 pip swing expansion (1:2.5 reference multiple on 1% risk)
     val projectedGainAtTarget = maxRiskAmount * 2.5
 
     return ComputedOrderFlow(
@@ -185,24 +192,16 @@ private fun calculateOrderFlow(
         swingHigh = swingHigh,
         swingLow = swingLow,
         equilibrium = equilibrium,
-        poiZoneText = poiZoneText,
-        invalidationPrice = invalidationPrice,
-        target1000 = target1000,
-        target2000 = target2000,
+        poiZoneText = calc.poiText,
+        invalidationPrice = calc.slPrice,
+        target1000 = calc.t1,
+        target2000 = calc.t2,
         maxRiskAmount = maxRiskAmount,
         positionSize = positionSize,
         projectedGainAtTarget = projectedGainAtTarget,
-        flowSummary = flowSummary
+        flowSummary = calc.summary
     )
 }
-
-private data class OrderFlowCalcResult(
-    val poiText: String,
-    val slPrice: Double,
-    val t1: Double,
-    val t2: Double,
-    val summary: String
-)
 
 private fun fmtPrice(value: Double, currency: String): String {
     return "$currency${String.format(Locale.US, "%,.2f", value)}"
@@ -212,13 +211,14 @@ private fun fmtPrice(value: Double, currency: String): String {
 private fun RealOrderFlowEngineScreen() {
     val symbols = listOf("XAU/USD", "BTC/USD", "NIFTY 50")
     val timeframes = listOf("4H", "1D", "1W", "1M")
+    val modes = listOf(FlowMode.BULLISH, FlowMode.BEARISH, FlowMode.SWEEP)
 
     var selectedSymbol by remember { mutableStateOf("XAU/USD") }
     var selectedTf by remember { mutableStateOf("1D") }
     var selectedMode by remember { mutableStateOf(FlowMode.BULLISH) }
 
-    var accountBalance by remember { mutableDoubleStateOf(5000.0) }
-    var stopLossPips by remember { mutableIntStateOf(60) }
+    var accountBalance by remember { mutableStateOf(5000.0) }
+    var stopLossPips by remember { mutableStateOf(60) }
 
     var check1Sweep by remember { mutableStateOf(true) }
     var check2Poi by remember { mutableStateOf(true) }
@@ -239,7 +239,6 @@ private fun RealOrderFlowEngineScreen() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header
         Surface(
             color = Color(0xFF0F1624),
             shape = RoundedCornerShape(12.dp),
@@ -264,7 +263,6 @@ private fun RealOrderFlowEngineScreen() {
             }
         }
 
-        // 1. Pair Selector (Pressable)
         Text(
             text = "1. Market Pair (दबाकर बदलें)",
             color = Color(0xFF94A3B8),
@@ -298,7 +296,6 @@ private fun RealOrderFlowEngineScreen() {
             }
         }
 
-        // 2. HTF Selector (Pressable)
         Text(
             text = "2. Higher Timeframe (4H+)",
             color = Color(0xFF94A3B8),
@@ -332,7 +329,6 @@ private fun RealOrderFlowEngineScreen() {
             }
         }
 
-        // 3. Order Flow Mode Selector (Pressable)
         Text(
             text = "3. Order Flow Bias",
             color = Color(0xFF94A3B8),
@@ -343,7 +339,7 @@ private fun RealOrderFlowEngineScreen() {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FlowMode.entries.forEach { mode ->
+            modes.forEach { mode ->
                 val active = mode == selectedMode
                 val activeColor = when (mode) {
                     FlowMode.BULLISH -> Color(0xFF16A34A)
@@ -371,7 +367,6 @@ private fun RealOrderFlowEngineScreen() {
             }
         }
 
-        // 4. Calculated Order Flow & Swing Targets Card
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1624)),
             border = BorderStroke(1.dp, Color(0xFF1E293B)),
@@ -393,7 +388,7 @@ private fun RealOrderFlowEngineScreen() {
                     color = Color(0xFF93C5FD),
                     fontSize = 12.sp
                 )
-                HorizontalDivider(color = Color(0xFF1E293B))
+                Divider(color = Color(0xFF1E293B))
                 Text(
                     text = "HTF Swing Range: ${fmtPrice(flow.swingLow, spec.currency)}  →  ${fmtPrice(flow.swingHigh, spec.currency)}",
                     color = Color(0xFFE2E8F0),
@@ -431,7 +426,6 @@ private fun RealOrderFlowEngineScreen() {
             }
         }
 
-        // 5. Interactive 1% Risk & Position Calculator
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1624)),
             border = BorderStroke(1.dp, Color(0xFF1E293B)),
@@ -503,7 +497,7 @@ private fun RealOrderFlowEngineScreen() {
                     }
                 }
 
-                HorizontalDivider(color = Color(0xFF1E293B))
+                Divider(color = Color(0xFF1E293B))
                 Text(
                     text = "Strict 1% Max Risk: ${fmtPrice(flow.maxRiskAmount, spec.currency)}",
                     color = Color(0xFFFDE68A),
@@ -521,4 +515,20 @@ private fun RealOrderFlowEngineScreen() {
                     fontSize = 12.sp
                 )
             }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1624)),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "DISCIPLINE CHECKLIST ($readyCount / 3 Ready)",
+                    color = Color.White,
+                    fontSize = 13.sp,
        
