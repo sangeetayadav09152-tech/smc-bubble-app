@@ -2,8 +2,6 @@ package com.smc.copilot
 
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Message
 import android.webkit.WebChromeClient
@@ -60,13 +58,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun isDeviceOnline(webView: WebView): Boolean {
-    val cm = webView.context.getSystemService(ConnectivityManager::class.java) ?: return false
-    val network = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(network) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
@@ -87,8 +78,7 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
     }
 
     var selectedPair by remember { mutableStateOf(pairs[0]) }
-    var selectedTf by remember { mutableStateOf(tfs[1]) } // Default 1D for big HTF swings
-    var isOnline by remember { mutableStateOf(true) }
+    var selectedTf by remember { mutableStateOf(tfs[1]) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
@@ -98,10 +88,7 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
     }
 
     LaunchedEffect(selectedPair, selectedTf) {
-        webViewRef?.let { wv ->
-            isOnline = isDeviceOnline(wv)
-            wv.loadUrl(tvUrl(selectedPair, selectedTf))
-        }
+        webViewRef?.loadUrl(tvUrl(selectedPair, selectedTf))
     }
 
     Column(
@@ -112,7 +99,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Top Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -128,8 +114,8 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
                     softWrap = false
                 )
                 Text(
-                    text = if (isOnline) "● Online • Google Login Ready" else "● Offline (इंटरनेट चालू करें)",
-                    color = if (isOnline) Color(0xFF22C55E) else Color(0xFFEF4444),
+                    text = "● Online Chart • Google Login Ready",
+                    color = Color(0xFF22C55E),
                     fontSize = 11.sp
                 )
             }
@@ -142,7 +128,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             }
         }
 
-        // Pair selector
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -156,7 +141,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             }
         }
 
-        // Higher Timeframes (4H, 1D, 1W, 1M)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -171,7 +155,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             }
         }
 
-        // Main TradingView Chart first
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -195,8 +178,7 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString = settings.userAgentString
-                            .replace("; wv", "")
+                        settings.userAgentString = settings.userAgentString.replace("; wv", "")
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -204,10 +186,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
                                 request: WebResourceRequest?
                             ): Boolean {
                                 return false
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                view?.let { isOnline = isDeviceOnline(it) }
                             }
                         }
 
@@ -226,8 +204,7 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
                                     settings.javaScriptCanOpenWindowsAutomatically = true
-                                    settings.userAgentString = settings.userAgentString
-                                        .replace("; wv", "")
+                                    settings.userAgentString = settings.userAgentString.replace("; wv", "")
                                     webViewClient = object : WebViewClient() {
                                         override fun onPageFinished(v: WebView?, url: String?) {
                                             if (url != null && url.startsWith("https://www.tradingview.com") && !url.contains("accounts.google.com")) {
@@ -254,7 +231,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
                             }
                         }
 
-                        isOnline = isDeviceOnline(this)
                         loadUrl(tvUrl(selectedPair, selectedTf))
                     }
                     webViewRef = mainWv
@@ -283,7 +259,6 @@ private fun SmcChartTargetScreen(onOpenBubble: () -> Unit) {
             }
         }
 
-        // Clean HTF Swing Target Reference Card (No manual BUY/SELL toggle, no checklist)
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
             shape = RoundedCornerShape(14.dp),
